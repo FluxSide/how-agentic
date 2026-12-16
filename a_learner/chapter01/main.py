@@ -170,7 +170,7 @@ TOOLS = [
 # 把两者分开，是为了让任务描述可以替换，而行为约束保持稳定。
 
 TASK = (
-    "读取 A.md 中的旅行偏好和 B.md 中的行程约束，搜索相关资料，为我安排杭州两日游。"
+    "读取 A.md 中的旅行偏好和 B.md 中的行程约束，搜索相关资料，为我安排深圳节假日游玩。"
     "给出路线、交通建议、预算估算和需确认的事项，并附实际搜索所得的来源链接。"
 )
 
@@ -227,13 +227,17 @@ def call_model(messages, config):
 
     print("正在调用模型……")
     try:
-        with build_opener(NoRedirect).open(request, timeout=45) as response:
+        # timeout 是单次 socket 操作的超时（连接 + 每次收数据），不是总耗时。
+        # 非流式请求下它等价于"等完整响应"，推理模型上下文变长后 45 秒不够，放宽到 180 秒。
+        with build_opener(NoRedirect).open(request, timeout=180) as response:
             choice = json.load(response)["choices"][0]
     except HTTPError as exc:
         # 401 多是密钥问题，404 多是地址拼错，这里统一提示检查配置与额度。
         raise RuntimeError(f"模型接口返回 HTTP {exc.code}，请检查服务配置与额度。") from None
-    except URLError:
-        raise RuntimeError("模型连接失败，请检查接口地址与网络。") from None
+    except (URLError, OSError):
+        # TimeoutError 是 OSError 的子类，读响应时的超时不会被包装成 URLError，
+        # 所以这里必须连 OSError 一起接住，否则会直接抛出裸的 traceback。
+        raise RuntimeError("模型连接失败或请求超时，请检查接口地址与网络。") from None
 
     # finish_reason 说明模型为什么停下：
     #   stop       —— 正常说完
@@ -369,8 +373,11 @@ def main():
 
     try:
         answer = agent_loop(messages, model, tools)
-        (output / "answer.md").write_text(answer, encoding="utf-8")
+        answer_path = output / "answer.md"
+        answer_path.write_text(answer, encoding="utf-8")
         print(answer)
+        # as_uri() 输出 file:/// 开头的绝对路径，终端里可直接点击打开。
+        print("回答文件：", answer_path.as_uri())
     finally:
         # 无论成功还是中途报错，都把完整消息记录写下来。
         # 出错时可以从 messages.json 末尾看出运行停在了哪一步。
